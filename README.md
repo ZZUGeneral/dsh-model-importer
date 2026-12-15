@@ -37,8 +37,10 @@
    | 按量计费 | `ark` | `https://ark.cn-beijing.volces.com/api/v3` | [方舟 API Key 页](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) |
    | Coding Plan | `ark-coding` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 同上 |
 
-   Provider ID 默认取表中值，已存在时自动加 `-2`、`-3` 后缀；Base URL 仍可手改。**API Key 字段右侧有「去控制台获取 API Key ↗」链接**，按当前平台与计费方式跳到对应的控制台页面，点击后在系统浏览器打开。
-2. **挑选模型** — 调 `llm.discoverModels` 向该接入点拉取模型列表（`GET {baseURL}/models`），可搜索、可按「仅对话模型」过滤、可全选；接口没返回列表时可以手动逐行填写模型 ID。**腾讯云 Token Plan 套餐接口不提供 `/models` 列表**，此时向导自动载入内置的官方套餐模型清单（以控制台实际为准），并给出提示。
+   Provider ID 默认取表中值，已存在时自动加 `-2`、`-3` 后缀；Base URL 仍可手改。**API Key 字段右侧有「去控制台获取 API Key ↗」链接**，按当前平台与计费方式跳到对应的控制台页面，点击后在系统浏览器打开。若手填的 Provider ID 与某个已有路由重名，第一次点保存只会把按钮点亮为确认态并提示，再点一次才会覆盖，避免误触。
+2. **挑选模型** — 调 `llm.discoverModels` 向该接入点拉取模型列表（`GET {baseURL}/models`），可搜索、可按「仅对话模型」过滤、可全选；接口没返回列表时可以手动逐行填写模型 ID。**腾讯云 Token Plan 套餐接口不提供 `/models` 列表**，此时向导自动载入内置的官方套餐模型清单（以控制台实际为准），并给出提示；清单优先从远端目录拉取，失败时用包内 `presets/models.json` 兜底，所以平台上了新模型后无需等插件发版。拉取结果旁会显示本次列表的获取时间，方便判断是否需要重新拉取。
+
+   **高级选项**（默认折叠）可统一设置上下文窗口、最大输出，以及**推理强度**（`reasoning`，默认不写入；选了才会随模型一起保存）。
 
 保存时：
 
@@ -46,14 +48,14 @@
 - 其余字段通过 `settings.mutate` 的路径操作写到 `llm-pi-ai` 命名空间的 `providers.<route>`：`displayName`、`api`、`baseURL`、`apiKeyEnv`、`models[]`；
 - 写入带 `revision` 校验，遇到 `settings/conflict` 会重新读取后自动重试（最多 3 次）。
 
-保存后关闭向导，卡片上给出「已添加 N 个模型」的提示；重新打开设置页即可在提供商列表里看到新路由。
+保存后关闭向导，卡片上给出「已添加 N 个模型」的提示，几秒后自动消失；重新打开设置页即可在提供商列表里看到新路由。向导打开期间按 `Esc` 关闭，`Tab` 焦点始终留在面板内，关闭后焦点回到触发按钮。
 
 ## 更新已有提供商
 
 平台新增了模型、想给现有路由补上时，点卡片上的 **更新已有提供商**：
 
 1. **选择提供商** — 列出 `llm-pi-ai` 命名空间下已有的全部路由（本向导创建的已知平台排在前面），选一个即可。Base URL 只读展示，更新不会改动它；
-2. **拉取模型** — 请求带上路由 ID，Host 会自动使用该提供商**已保存的 API Key**，通常无需重新粘贴；想换 Key 时在输入框里粘贴，保存时会一并更新凭据。拉取结果里，已有模型标「已有」、未添加的标「新增」并默认勾选，勾选已有模型则用新返回的容量信息刷新它；Token Plan 这类无 `/models` 列表的套餐同样回落到内置清单；
+2. **拉取模型** — 请求带上路由 ID，Host 会自动使用该提供商**已保存的 API Key**，通常无需重新粘贴；想换 Key 时在输入框里粘贴，保存时会一并更新凭据。拉取结果里，已有模型标「已有」、未添加的标「新增」并默认勾选；「只选新增」一键只留未添加的；勾选「同步刷新已有模型的容量」会把已保存的模型也纳入刷新，用本次拉取的值覆盖它们的 `contextWindow` / `maxTokens` / 输入模态，其余字段原样保留。Token Plan 这类无 `/models` 列表的套餐同样回落到内置清单；
 3. **保存更新** — 只改 `providers.<route>.models` 一处：保留全部已有模型、追加新勾选的、按需刷新容量，提供商的名称、地址、协议等其余配置原样不动；写入同样带 `revision` 校验与冲突重试（重试时会重新读取该路由，避免覆盖别人的并发修改）。
 
 「新增模型」与「先导入再删旧路由重配」等效，但不动凭据、不重写配置，也不会让模型列表中途消失。
@@ -109,6 +111,8 @@ package.json        # dsh.bundle.patch + dsh.client（platform: web）
 cordis.patch.yml    # 向 composition 插入 id: model-importer 的条目
 index.js            # Host 半边：空实现，向导全部在客户端
 client.js           # 卡片 + 向导（原生 React 元素 + 作用域样式，只 require react）
+presets/models.json # 无 /models 列表的套餐的内置模型清单（远端目录失败时兜底）
+test/               # jsdom + React 的向导交互测试（npm test）
 locale/zh.json      # 插件列表里的标题与描述
 locale/en.json
 icon.svg
@@ -118,7 +122,7 @@ icon.svg
 
 ## 已知限制
 
-- 提供商 ID 写入后不可改名（与模型页一致）；重复保存同一个 ID 会覆盖它的同名配置，向导会提前提示。想补模型用「更新已有提供商」，不必整个覆盖。
-- 目前内置四个平台（百炼 / 硅基流动 / TokenHub / 方舟）；新增平台只需在 `client.js` 的 `PLATFORMS` 里补一项（`id`、`labelKey`、`hintKey`、`plans[]`），每个 plan 给 `id`、`api`、`baseURL`、各 locale 键，可选 `workspaceTemplate` 或 `presetModels`（接口无 `/models` 列表时的内置清单）。
+- 提供商 ID 写入后不可改名（与模型页一致）；重复保存同一个 ID 会覆盖它的同名配置，向导会提前提示并要求点两次确认。想补模型用「更新已有提供商」，不必整个覆盖。
+- 目前内置四个平台（百炼 / 硅基流动 / TokenHub / 方舟）；新增平台只需在 `client.js` 的 `PLATFORMS` 里补一项（`id`、`labelKey`、`hintKey`、`plans[]`），每个 plan 给 `id`、`api`、`baseURL`、各 locale 键，可选 `workspaceTemplate` 或 `presetModels`（接口无 `/models` 列表时的内置清单）。带 `presetModels` 的 plan 同时把清单放进 `presets/models.json`，客户端会先尝试远端目录，失败再读包内文件。
 - 平台没有返回容量时，模型按「高级设置」里的默认上下文窗口 / 最大输出写入（默认 131072 / 8192 token）。
 - 模型列表固定在弹窗内滚动（占屏幕高度的一半左右，约 12–15 行），上百个模型时用搜索框或「全选当前结果」配合过滤更快。

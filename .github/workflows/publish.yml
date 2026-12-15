@@ -19,10 +19,18 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      - name: Install test dependencies
+        run: npm ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
       - name: Syntax check
         run: |
           node --check index.js
           node --check client.js
+
+      - name: Wizard harness
+        run: node test/test-wizard.cjs
 
       - name: Check locale parity
         run: |

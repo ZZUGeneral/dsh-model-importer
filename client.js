@@ -17,6 +17,18 @@
  *
  * Only `react` is required from the module table: the wizard is plain elements
  * and one scoped stylesheet, so it cannot break on an unknown primitive API.
+ *
+ * UX details (0.5.0+):
+ *
+ *   - the wizard closes on Escape and traps focus inside the panel;
+ *   - the "chat models only" filter is remembered across openings;
+ *   - the success flash on the card fades after a few seconds;
+ *   - the provider-id collision in add mode asks for confirmation before it
+ *     overwrites an existing route's core fields;
+ *   - update mode offers "select new only" / "refresh existing capacity" and
+ *     shows when the list was last fetched;
+ *   - `presetModels` is refreshed from a remote JSON (see PRESET_URL) and
+ *     falls back to the built-in list when the fetch fails or times out.
  */
 
 window.__ModuleLoader__.load({
@@ -48,6 +60,35 @@ window.__ModuleLoader__.load({
 
     /** Models that are clearly not chat-completions models. */
     const NON_CHAT = /(embedding|embed-|rerank|tts|asr|speech|voice|cosyvoice|sambert|paraformer|whisper|ocr|drawing|image|video|wanx|wan2|kling|flux|stable-diffusion|text-to-image|image-to-image|sensevoice|-3d|music|pixverse)/i
+
+    /** localStorage keys for preferences that should survive a reopening. */
+    const PREFS_NS = 'dsh-model-importer'
+    const FLASH_MS = 5000
+    /** How long a remote preset fetch may take before the built-in list is used. */
+    const PRESET_FETCH_TIMEOUT = 4000
+    /**
+     * Remote catalogue for plans without a `/models` endpoint. The document is
+     * `{ "plans": { "<plan id>": [{ "id": "...", "name": "..." }] } }`; a plan
+     * missing from it keeps the built-in `presetModels`.
+     */
+    const PRESET_URL = 'https://raw.githubusercontent.com/ZZUGeneral/dsh-model-importer/main/presets/models.json'
+
+    function readPref(key, fallback) {
+      try {
+        const raw = window.localStorage.getItem(`${PREFS_NS}.${key}`)
+        return raw === null ? fallback : JSON.parse(raw)
+      } catch (error) {
+        return fallback
+      }
+    }
+
+    function writePref(key, value) {
+      try {
+        window.localStorage.setItem(`${PREFS_NS}.${key}`, JSON.stringify(value))
+      } catch (error) {
+        /* storage may be unavailable (private mode, quota); the preference is optional */
+      }
+    }
 
     /**
      * 支持的平台与各自的计费方式。同一平台下的 plan 区别只有 Base URL 和
@@ -200,6 +241,47 @@ window.__ModuleLoader__.load({
     /** Flat plan list, kept for lookups by plan id. */
     const PLANS = PLATFORMS.flatMap((platform) => platform.plans)
 
+    /** The remote catalogue, keyed by plan id; populated lazily by `loadPresets`. */
+    let remotePresets = null
+
+    /**
+     * Fetch the remote preset catalogue once per page load. Resolves `true`
+     * when it was applied; any failure (offline, blocked, malformed) keeps the
+     * built-in lists and resolves `false`.
+     */
+    async function loadPresets() {
+      if (remotePresets) return true
+      if (typeof fetch !== 'function') return false
+      try {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        const timer = controller ? setTimeout(() => controller.abort(), PRESET_FETCH_TIMEOUT) : null
+        const res = await fetch(PRESET_URL, { signal: controller ? controller.signal : undefined })
+        if (timer) clearTimeout(timer)
+        if (!res.ok) return false
+        const doc = await res.json()
+        const plans = (doc && doc.plans) || {}
+        const next = {}
+        for (const plan of PLANS) {
+          const list = Array.isArray(plans[plan.id]) ? plans[plan.id] : null
+          if (!list) continue
+          const cleaned = list
+            .map((entry) => ({ id: String((entry && entry.id) || ''), name: String((entry && entry.name) || '') }))
+            .filter((entry) => entry.id.length > 0)
+          if (cleaned.length > 0) next[plan.id] = cleaned
+        }
+        remotePresets = next
+        return Object.keys(next).length > 0
+      } catch (error) {
+        return false
+      }
+    }
+
+    /** The preset list of a plan: the remote copy when one was loaded, else built-in. */
+    function presetModelsOf(plan) {
+      if (plan && remotePresets && remotePresets[plan.id]) return remotePresets[plan.id]
+      return (plan && plan.presetModels) || []
+    }
+
     /**
      * Resolve the endpoint of a plan.
      *
@@ -282,14 +364,21 @@ window.__ModuleLoader__.load({
       contextWindow: '默认上下文窗口',
       maxTokens: '默认最大输出',
       advancedHint: '平台未返回容量时使用，单位为 token。',
+      reasoning: '默认推理强度',
+      reasoningHint: '写入模型的 reasoning 字段，供支持思考模式的模型使用。',
+      reasoningOff: '不设置',
+      reasoningNone: '关闭',
       loadModels: '获取可用模型',
       loadingModels: '正在获取…',
-      modelsTotal: '共 {m} 个模型',
+      fetchedAt: '上次拉取：{time}',
+      justNow: '刚刚',
+      minutesAgo: '{n} 分钟前',
+      hoursAgo: '{n} 小时前',
       selectedCount: '已选 {n} / {m}',
       search: '搜索模型 ID 或名称',
-      filterAll: '全部',
       filterChat: '仅对话模型',
       selectAll: '全选当前结果',
+      selectNewOnly: '只选新增',
       clear: '清空',
       manual: '手动填写模型',
       manualHint: '每行一个模型 ID，例如 qwen3-max。',
@@ -301,21 +390,22 @@ window.__ModuleLoader__.load({
       credentialFailed: 'API Key 保存失败：{message}',
       saveFailed: '写入配置失败：{message}',
       conflictRetry: '配置刚被修改，正在重试…',
-      overwriteWarn: '提供商 ID「{id}」已存在，保存会覆盖它的同名配置。',
+      overwriteWarn: '提供商 ID「{id}」已存在，保存会覆盖它的名称、地址、密钥引用和模型列表。',
+      overwriteConfirm: '再点一次「覆盖保存」确认',
+      overwriteSave: '覆盖保存',
       idInvalid: 'ID 只能包含小写字母、数字和连字符，且以字母开头。',
       needKey: '请先填写 API Key。',
       needSelection: '请至少选择一个模型。',
       noModels: '这个接口没有返回任何模型，可以手动填写模型 ID。',
       presetNotice: '该套餐接口不提供模型列表，已载入内置的套餐模型（以控制台实际可用为准）。',
+      presetRemoteNotice: '该套餐接口不提供模型列表，已载入在线更新的套餐模型（以控制台实际可用为准）。',
       emptyFilter: '没有匹配的模型。',
       truncated: '仅显示前 {n} 个，请用搜索缩小范围。',
       readonly: '当前 profile 不允许写入配置。',
       describeFailed: '读取现有提供商失败：{message}',
       noNamespace: '没有找到 llm-pi-ai 的配置命名空间。',
       unknownError: '未知错误',
-      done: '完成',
       modelsTitle: '可用模型',
-      back: '上一步',
       refreshOpen: '更新已有提供商',
       wizardTitleUpdate: '更新已有提供商的模型',
       stepPickProvider: '选择提供商',
@@ -331,6 +421,8 @@ window.__ModuleLoader__.load({
       modelNew: '新增',
       updateSummary: '发现 {m} 个模型，其中 {k} 个尚未添加。',
       refreshNotice: '已自动勾选全部新增模型；勾选已有模型会用新数据刷新它的容量。',
+      refreshExisting: '同时刷新已有模型的容量',
+      refreshExistingHint: '勾选后，所有已有模型也会被选中，用本次拉取的数据覆盖它们的上下文窗口与最大输出。',
       saveUpdate: '保存更新',
       savedUpdated: '已为「{name}」新增 {n} 个模型，现共 {m} 个。',
       needProvider: '请先选择要更新的提供商。',
@@ -406,14 +498,21 @@ window.__ModuleLoader__.load({
       contextWindow: 'Default context window',
       maxTokens: 'Default max output',
       advancedHint: 'Used when the platform reports no capacity. Tokens.',
+      reasoning: 'Default reasoning effort',
+      reasoningHint: 'Written to the model\'s reasoning field; used by models with a thinking mode.',
+      reasoningOff: 'Leave unset',
+      reasoningNone: 'Off',
       loadModels: 'Fetch available models',
       loadingModels: 'Fetching…',
-      modelsTotal: '{m} models',
+      fetchedAt: 'Last fetched {time}',
+      justNow: 'just now',
+      minutesAgo: '{n} min ago',
+      hoursAgo: '{n} h ago',
       selectedCount: '{n} of {m} selected',
       search: 'Search model id or name',
-      filterAll: 'All',
       filterChat: 'Chat models only',
       selectAll: 'Select all shown',
+      selectNewOnly: 'Select new only',
       clear: 'Clear',
       manual: 'Enter models by hand',
       manualHint: 'One model id per line, e.g. qwen3-max.',
@@ -425,21 +524,22 @@ window.__ModuleLoader__.load({
       credentialFailed: 'Could not save the API key: {message}',
       saveFailed: 'Could not write the configuration: {message}',
       conflictRetry: 'The configuration just changed; retrying…',
-      overwriteWarn: 'Provider id "{id}" already exists; saving overwrites its settings.',
+      overwriteWarn: 'Provider id "{id}" already exists; saving overwrites its name, endpoint, key reference and model list.',
+      overwriteConfirm: 'Click "{label}" again to confirm',
+      overwriteSave: 'Overwrite save',
       idInvalid: 'Use lowercase letters, digits and hyphens, starting with a letter.',
       needKey: 'Enter the API key first.',
       needSelection: 'Select at least one model.',
       noModels: 'The endpoint returned no models; you can enter model ids by hand.',
       presetNotice: 'This subscription endpoint has no model listing; the built-in plan models are loaded (actual availability follows the console).',
+      presetRemoteNotice: 'This subscription endpoint has no model listing; the online plan models are loaded (actual availability follows the console).',
       emptyFilter: 'No model matches.',
       truncated: 'Showing the first {n}; narrow it with search.',
       readonly: 'This profile does not accept writes.',
       describeFailed: 'Could not read the existing providers: {message}',
       noNamespace: 'No llm-pi-ai settings namespace was found.',
       unknownError: 'Unknown error',
-      done: 'Done',
       modelsTitle: 'Available models',
-      back: 'Back',
       refreshOpen: 'Update a provider',
       wizardTitleUpdate: "Update a provider's models",
       stepPickProvider: 'Pick provider',
@@ -455,6 +555,8 @@ window.__ModuleLoader__.load({
       modelNew: 'new',
       updateSummary: '{m} models found, {k} of them not added yet.',
       refreshNotice: 'All new models are pre-selected; checking an existing model refreshes its capacity data.',
+      refreshExisting: 'Also refresh existing models\' capacity',
+      refreshExistingHint: 'Selects every existing model too, overwriting its context window and max output with this fetch\'s data.',
       saveUpdate: 'Save update',
       savedUpdated: 'Added {n} models to "{name}" ({m} total).',
       needProvider: 'Pick a provider to update first.',
@@ -479,6 +581,11 @@ window.__ModuleLoader__.load({
 .dsh-mi-btn-ghost{background:transparent;border-color:var(--dsw-alias-border-l3,rgba(127,127,127,.35));
   color:var(--dsw-alias-label-primary,inherit);}
 .dsh-mi-btn-ghost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));}
+.dsh-mi-btn.is-confirm{background:var(--dsw-alias-state-warn-primary,#b7791f);color:#fff;}
+.dsh-mi-btn:focus-visible,.dsh-mi-close:focus-visible,.dsh-mi-input:focus-visible,.dsh-mi-select:focus-visible,
+.dsh-mi-textarea:focus-visible,.dsh-mi-toggle input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#247bbf);outline-offset:1px;}
+.dsh-mi-panel:focus{outline:none;}
+.dsh-mi-meta{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);}
 .dsh-mi-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;
   padding:24px;overflow:auto;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.42));}
 .dsh-mi-panel{display:flex;flex-direction:column;width:min(680px,100%);max-height:min(90vh,820px);
@@ -544,6 +651,12 @@ window.__ModuleLoader__.load({
   border:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,.3));
   color:var(--dsw-alias-label-tertiary,inherit);}
 .dsh-mi-model-mark.is-new{color:var(--dsw-alias-state-success-primary,#2e9e5b);border-color:currentColor;}
+.dsh-mi-check{display:inline-flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.4;margin:-2px 0 2px;
+  color:var(--dsw-alias-label-secondary,inherit);cursor:pointer;user-select:none;}
+.dsh-mi-check input{margin-top:2px;accent-color:var(--dsw-alias-brand-primary,#247bbf);}
+.dsh-mi-check .dsh-mi-hint{display:block;margin-top:1px;}
+@media (prefers-reduced-motion:no-preference){.dsh-mi-flash{animation:dsh-mi-fade-in .2s ease-out;}}
+@keyframes dsh-mi-fade-in{from{opacity:0;transform:translateY(2px);}to{opacity:1;transform:none;}}
 `
 
     /** `{name}` interpolation for the dictionaries above. */
@@ -551,6 +664,28 @@ window.__ModuleLoader__.load({
       return String(text).replace(/\{(\w+)\}/g, (whole, key) =>
         vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : whole)
     }
+
+    /** A thrown error as a short user-facing string (never `[object Object]`). */
+    function errorText(error) {
+      if (!error) return ''
+      if (typeof error === 'string') return error
+      return String(error.message || error)
+    }
+
+    /** Relative "x minutes ago" copy for the last-fetch stamp. */
+    function formatFetchedAt(stamp, t) {
+      const diff = Date.now() - stamp
+      if (diff < 60 * 1000) return fmt(t('fetchedAt'), { time: t('justNow') })
+      if (diff < 60 * 60 * 1000) return fmt(t('fetchedAt'), { time: fmt(t('minutesAgo'), { n: Math.max(1, Math.round(diff / 60000)) }) })
+      if (diff < 24 * 60 * 60 * 1000) return fmt(t('fetchedAt'), { time: fmt(t('hoursAgo'), { n: Math.round(diff / 3600000) }) })
+      return fmt(t('fetchedAt'), { time: new Date(stamp).toLocaleString() })
+    }
+
+    /** Reasoning efforts the wizard can write; `''` leaves the field unset. */
+    const REASONING_OPTIONS = ['', 'none', 'low', 'medium', 'high']
+
+    /** Focusable descendants of the panel, used by the Tab trap. */
+    const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
 
     function formatCount(value) {
       if (!Number.isFinite(value)) return ''
@@ -584,6 +719,26 @@ window.__ModuleLoader__.load({
       const snapshot = useCallback(() => ctx.locale.getSnapshot().active, [ctx])
       const active = useSyncExternalStore(subscribe, snapshot)
       return useMemo(() => ctx.locale.bind(NS), [ctx, active])
+    }
+
+    /** Read a preference once; later changes are pushed with `writePref`. */
+    function usePref(key, fallback) {
+      return useState(() => readPref(key, fallback))
+    }
+
+    /** Keep Tab / Shift+Tab cycling inside `container` (a focus trap). */
+    function trapTab(event, container) {
+      const focusables = [...container.querySelectorAll(FOCUSABLE)]
+        .filter((node) => !node.disabled && node.offsetParent !== null)
+      if (focusables.length === 0) { event.preventDefault(); return }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const current = document.activeElement
+      if (event.shiftKey && (current === first || !container.contains(current))) {
+        event.preventDefault(); last.focus()
+      } else if (!event.shiftKey && (current === last || !container.contains(current))) {
+        event.preventDefault(); first.focus()
+      }
     }
 
     function Field(props) {
@@ -646,17 +801,48 @@ window.__ModuleLoader__.load({
       const [discoverError, setDiscoverError] = useState('')
       const [discoverNotice, setDiscoverNotice] = useState('')
       const [query, setQuery] = useState('')
-      const [onlyChat, setOnlyChat] = useState(true)
+      const [onlyChat, setOnlyChatState] = usePref('onlyChat', true)
+      const setOnlyChat = useCallback((value) => { setOnlyChatState(value); writePref('onlyChat', value) }, [setOnlyChatState])
+      const [fetchedAt, setFetchedAt] = useState(0)
+      /** Update mode: also select every existing model so its capacity is refreshed. */
+      const [refreshExisting, setRefreshExisting] = useState(false)
 
       const [advancedOpen, setAdvancedOpen] = useState(false)
       const [contextWindow, setContextWindow] = useState(String(DEFAULT_CONTEXT_WINDOW))
       const [maxTokens, setMaxTokens] = useState(String(DEFAULT_MAX_TOKENS))
+      const [reasoning, setReasoning] = useState('')
 
       const [manualOpen, setManualOpen] = useState(false)
       const [manualText, setManualText] = useState('')
 
       const [saving, setSaving] = useState(false)
       const [saveError, setSaveError] = useState('')
+      /** Add mode: a taken route id needs a second click before it is overwritten. */
+      const [overwriteArmed, setOverwriteArmed] = useState(false)
+
+      const panelRef = useRef(null)
+
+      function close() {
+        if (saving) return
+        onClose()
+      }
+
+      // Escape closes; Tab stays inside the panel while the wizard is open.
+      useEffect(() => {
+        if (typeof document === 'undefined') return undefined
+        function onKey(event) {
+          if (event.key === 'Escape') { event.preventDefault(); close() }
+          else if (event.key === 'Tab' && panelRef.current) trapTab(event, panelRef.current)
+        }
+        document.addEventListener('keydown', onKey)
+        const previous = document.activeElement
+        const node = panelRef.current
+        if (node && typeof node.focus === 'function' && !node.contains(previous)) node.focus()
+        return () => {
+          document.removeEventListener('keydown', onKey)
+          if (previous && typeof previous.focus === 'function') previous.focus()
+        }
+      }, [saving])
 
       useEffect(() => {
         let alive = true
@@ -677,7 +863,7 @@ window.__ModuleLoader__.load({
             setProviders(new Set(Object.keys(current)))
             setWritable(res.value.writable !== false)
           } catch (error) {
-            if (alive) setDescribeError(String((error && error.message) || error))
+            if (alive) setDescribeError(fmt(t('describeFailed'), { message: errorText(error) || t('unknownError') }))
           }
         }
         load()
@@ -705,6 +891,7 @@ window.__ModuleLoader__.load({
         setDiscoverState('idle')
         setDiscoverError('')
         setDiscoverNotice('')
+        setFetchedAt(0)
       }
 
       /** Switching platform selects its first plan and re-derives defaults. */
@@ -768,6 +955,7 @@ window.__ModuleLoader__.load({
       function pickUpdateProvider(nextId) {
         setUpdateId(nextId)
         setApiKey('')
+        setRefreshExisting(false)
         resetDiscovery()
       }
 
@@ -810,26 +998,47 @@ window.__ModuleLoader__.load({
         setSelection({})
       }
 
-      /** Load the plan's built-in models when the endpoint has no listing. */
-      function usePresetModels() {
-        const list = plan.presetModels.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      /** Update mode: keep only the ids that are not stored yet. */
+      function selectNewOnly() {
+        const existing = updateExistingIds || new Set()
+        setSelection((prev) => {
+          const next = {}
+          for (const id of Object.keys(prev)) {
+            if (prev[id] && !existing.has(id)) next[id] = true
+          }
+          return next
+        })
+        setRefreshExisting(false)
+      }
+
+      /** Load the plan's models when the endpoint has no listing: remote catalogue first. */
+      async function usePresetModels() {
+        const remote = await loadPresets()
+        const list = presetModelsOf(plan).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))
         setModels(list)
         setSelection({})
         setDiscoverState('ready')
         setDiscoverError('')
-        setDiscoverNotice(t('presetNotice'))
+        setDiscoverNotice(t(remote ? 'presetRemoteNotice' : 'presetNotice'))
+        setFetchedAt(Date.now())
       }
 
-      /** Record a discovery result for update mode: pre-select the new ids. */
+      /**
+       * Record a discovery result for update mode: pre-select the new ids,
+       * or every id when the user asked to refresh existing capacities.
+       */
       function applyUpdateCandidates(list, isPreset) {
         const existing = updateExistingIds || new Set()
         const candidates = list.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))
         const freshIds = candidates.filter((model) => !existing.has(String(model.id)))
         setModels(candidates)
-        setSelection(Object.fromEntries(freshIds.map((model) => [model.id, true])))
+        setSelection(Object.fromEntries(
+          (refreshExisting ? candidates : freshIds).map((model) => [model.id, true]),
+        ))
+        setFetchedAt(Date.now())
         setDiscoverState('ready')
         setDiscoverError('')
-        setDiscoverNotice(`${fmt(t('updateSummary'), { m: candidates.length, k: freshIds.length })} ${t(isPreset ? 'presetNotice' : 'refreshNotice')}`)
+        setDiscoverNotice(`${fmt(t('updateSummary'), { m: candidates.length, k: freshIds.length })} ${t(isPreset === 'remote' ? 'presetRemoteNotice' : (isPreset ? 'presetNotice' : 'refreshNotice'))}`)
         if (candidates.length === 0) setDiscoverError(t('noModels'))
       }
 
@@ -850,24 +1059,25 @@ window.__ModuleLoader__.load({
           if (apiKey.trim()) request.apiKey = apiKey.trim()
           const presetPlan = PLANS.find((entry) => entry.presetModels
             && entry.baseURL === String(updateProfile.baseURL || '')) || null
+          const remote = presetPlan ? await loadPresets() : false
           try {
             const res = await ctx.remote.llm.discoverModels(SETTINGS_NS, request)
             if (res && res.ok === true) {
               const list = res.value || []
               if (list.length === 0 && presetPlan) {
-                applyUpdateCandidates(presetPlan.presetModels, true)
+                applyUpdateCandidates(presetModelsOf(presetPlan), remote ? 'remote' : true)
                 return
               }
               applyUpdateCandidates(list, false)
             } else if (presetPlan) {
-              applyUpdateCandidates(presetPlan.presetModels, true)
+              applyUpdateCandidates(presetModelsOf(presetPlan), remote ? 'remote' : true)
             } else {
               setModels(null)
               setDiscoverState('error')
               setDiscoverError((res && res.error && res.error.message) || t('unknownError'))
             }
           } catch (error) {
-            if (presetPlan) applyUpdateCandidates(presetPlan.presetModels, true)
+            if (presetPlan) applyUpdateCandidates(presetModelsOf(presetPlan), remote ? 'remote' : true)
             else {
               setDiscoverState('error')
               setDiscoverError(String((error && error.message) || error))
@@ -889,15 +1099,16 @@ window.__ModuleLoader__.load({
           if (res && res.ok === true) {
             const list = (res.value || []).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))
             if (list.length === 0 && plan.presetModels) {
-              usePresetModels()
+              await usePresetModels()
               return
             }
             setModels(list)
             setSelection({})
             setDiscoverState('ready')
+            setFetchedAt(Date.now())
             if (list.length === 0) setDiscoverError(t('noModels'))
           } else if (plan.presetModels) {
-            usePresetModels()
+            await usePresetModels()
           } else {
             setModels(null)
             setDiscoverState('error')
@@ -905,7 +1116,7 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           if (plan.presetModels) {
-            usePresetModels()
+            await usePresetModels()
           } else {
             setDiscoverState('error')
             setDiscoverError(String((error && error.message) || error))
@@ -937,6 +1148,7 @@ window.__ModuleLoader__.load({
         if (Number.isFinite(output) && output > 0) entry.maxTokens = output
         const input = (model.inputModalities || []).filter((kind) => kind === 'text' || kind === 'image')
         entry.input = input.length > 0 ? input : ['text']
+        if (reasoning && REASONING_OPTIONS.includes(reasoning)) entry.reasoning = reasoning
         return entry
       }
 
@@ -949,6 +1161,12 @@ window.__ModuleLoader__.load({
         }
         if (selectedCount === 0) { setSaveError(t('needSelection')); return }
         if (!idValid) { setSaveError(t('idInvalid')); return }
+        // A taken route id needs a second click; the first one only arms the button.
+        if (idTaken && !overwriteArmed) {
+          setOverwriteArmed(true)
+          setSaveError(fmt(t('overwriteWarn'), { id: routeId }))
+          return
+        }
         setSaving(true)
         try {
           const keyRef = deriveKeyRef(routeId)
@@ -998,9 +1216,10 @@ window.__ModuleLoader__.load({
           }
           onSaved({ mode: 'add', name: displayName.trim() || routeId, added: selectedCount })
         } catch (error) {
-          setSaveError(String((error && error.message) || error))
+          setSaveError(fmt(t('saveFailed'), { message: errorText(error) || t('unknownError') }))
         } finally {
           setSaving(false)
+          setOverwriteArmed(false)
         }
       }
 
@@ -1076,7 +1295,7 @@ window.__ModuleLoader__.load({
           const existingCount = Array.isArray(updateProfile.models) ? updateProfile.models.length : 0
           onSaved({ mode: 'update', name: updateProfile.displayName || updateId, added, total: existingCount + added })
         } catch (error) {
-          setSaveError(String((error && error.message) || error))
+          setSaveError(fmt(t('saveFailed'), { message: errorText(error) || t('unknownError') }))
         } finally {
           setSaving(false)
         }
@@ -1094,7 +1313,10 @@ window.__ModuleLoader__.load({
           if (event.target === event.currentTarget && !saving) onClose()
         },
       },
-      h('div', { className: 'dsh-mi-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('wizardTitle') },
+      h('div', {
+        className: 'dsh-mi-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('wizardTitle'),
+        ref: panelRef, tabIndex: -1,
+      },
         h('div', { className: 'dsh-mi-head' },
           h('div', { className: 'dsh-mi-title' }, t(mode === 'update' ? 'wizardTitleUpdate' : 'wizardTitle')),
           h('div', { className: 'dsh-mi-steps' },
@@ -1105,7 +1327,7 @@ window.__ModuleLoader__.load({
           ),
           h('button', {
             type: 'button', className: 'dsh-mi-close', 'aria-label': t('cancel'),
-            disabled: saving, onClick: onClose,
+            disabled: saving, onClick: close,
           }, '×'),
         ),
 
@@ -1202,7 +1424,7 @@ window.__ModuleLoader__.load({
               h('input', {
                 className: 'dsh-mi-input', value: routeId, spellCheck: false,
                 'data-field': 'routeId',
-                onChange: (event) => { setRouteTouched(true); setRouteId(event.target.value.trim()) },
+                onChange: (event) => { setRouteTouched(true); setRouteId(event.target.value.trim()); setOverwriteArmed(false) },
               }),
             ),
             h(Field, { label: t('displayName') },
@@ -1244,6 +1466,15 @@ window.__ModuleLoader__.load({
                   onChange: (event) => setMaxTokens(event.target.value.replace(/[^0-9]/g, '')),
                 }),
               ),
+              h(Field, { label: t('reasoning'), hint: t('reasoningHint') },
+                h('select', {
+                  className: 'dsh-mi-select', value: reasoning, 'data-field': 'reasoning',
+                  onChange: (event) => setReasoning(event.target.value),
+                },
+                  h('option', { key: 'off', value: '' }, t('reasoningOff')),
+                  REASONING_OPTIONS.slice(1).map((value) => h('option', { key: value, value },
+                    value === 'none' ? t('reasoningNone') : value))),
+              ),
             )
             : null,
 
@@ -1259,7 +1490,16 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dsh-mi-label' }, t('modelsTitle')),
               h('span', { className: 'dsh-mi-hint' },
                 fmt(t('selectedCount'), { n: selectedCount, m: models.length })),
+              fetchedAt > 0
+                ? h('span', { className: 'dsh-mi-hint', 'data-field': 'fetchedAt' }, formatFetchedAt(fetchedAt, t))
+                : null,
               h('span', { className: 'dsh-mi-spacer' }),
+              mode === 'update' && updateExistingIds && updateExistingIds.size > 0
+                ? h('button', {
+                  type: 'button', className: 'dsh-mi-btn dsh-mi-btn-ghost', 'data-field': 'selectNewOnly',
+                  onClick: selectNewOnly,
+                }, t('selectNewOnly'))
+                : null,
               h('button', {
                 type: 'button', className: 'dsh-mi-btn dsh-mi-btn-ghost',
                 disabled: filtered.length === 0, onClick: selectAllShown,
@@ -1268,6 +1508,19 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'dsh-mi-btn dsh-mi-btn-ghost',
                 disabled: selectedCount === 0, onClick: clearSelection,
               }, t('clear')),
+            )
+            : null,
+
+          models !== null && mode === 'update'
+            ? h('label', { className: 'dsh-mi-check' },
+              h('input', {
+                type: 'checkbox', checked: refreshExisting, 'data-field': 'refreshExisting',
+                onChange: (event) => setRefreshExisting(event.target.checked),
+              }),
+              h('span', null,
+                t('refreshExisting'),
+                h('span', { className: 'dsh-mi-hint dsh-mi-check-hint' }, t('refreshExistingHint')),
+              ),
             )
             : null,
 
@@ -1340,9 +1593,10 @@ window.__ModuleLoader__.load({
             disabled: saving, onClick: onClose,
           }, t('cancel')),
           h('button', {
-            type: 'button', className: 'dsh-mi-btn dsh-mi-btn-primary',
+            type: 'button',
+            className: `dsh-mi-btn dsh-mi-btn-primary${overwriteArmed && mode !== 'update' ? ' is-confirm' : ''}`,
             disabled: !canSave, onClick: handleSave,
-          }, saving ? t('saving') : (mode === 'update' ? t('saveUpdate') : t('save'))),
+          }, saving ? t('saving') : (mode === 'update' ? t('saveUpdate') : (overwriteArmed ? t('overwriteSave') : t('save')))),
         ),
       ))
 
@@ -1357,6 +1611,13 @@ window.__ModuleLoader__.load({
       const [wizardOpen, setWizardOpen] = useState(false)
       const [wizardMode, setWizardMode] = useState('add')
       const [flash, setFlash] = useState('')
+
+      // The success flash fades after a few seconds.
+      useEffect(() => {
+        if (!flash) return undefined
+        const timer = setTimeout(() => setFlash(''), FLASH_MS)
+        return () => clearTimeout(timer)
+      }, [flash])
 
       return h(React.Fragment, null,
         h('style', { key: 'style', dangerouslySetInnerHTML: { __html: CSS } }),

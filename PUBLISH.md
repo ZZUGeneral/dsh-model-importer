@@ -1,6 +1,6 @@
 # 分享与发布
 
-> 当前状态：`dsh-model-importer@0.2.3` 已发布到 npm（维护者 `zzu-general`）。
+> 当前状态：`dsh-model-importer@0.5.0` 已发布到 npm（维护者 `zzu-general`）。
 > 安装：`dsh plugin --profile desktop add dsh-model-importer`
 
 三种由轻到重的分享方式，按对方的使用习惯挑一种。
@@ -14,7 +14,7 @@ npm pack          # 在插件目录执行，得到 dsh-model-importer-<version>.
 对方安装：
 
 - GUI：设置 → 插件 → 安装本地插件，选中这个 `.tgz`
-- 命令行：`dsh plugin --profile <profile> add ./dsh-model-importer-0.2.3.tgz`
+- 命令行：`dsh plugin --profile <profile> add ./dsh-model-importer-0.5.0.tgz`
 - Agent：`plugin_manager({ action: "install_bundle", target: "<绝对路径>.tgz" })`
 
 装完刷新页面（⌘R）即可。包内只有 9 个文件、约 17 KB，无构建步骤、无运行时依赖。
@@ -36,6 +36,7 @@ dsh plugin --profile <profile> add dsh-model-importer
 
 - `npm pack --dry-run` 确认只打 `files` 白名单里的文件（当前 9 个）。
 - 版本号遵循 semver；`0.x` 阶段每次行为变更都 +0.0.1。
+- 发布前在仓库目录跑 `npm test`（jsdom + React 向导交互测试），全绿再打 tag。
 - `package.json` 的 `dsh` 字段是宿主识别插件的唯一依据：`bundle.patch` 指向 `cordis.patch.yml`，`client.platform` 为 `web`，`client.inject` 列出运行时依赖的客户端包。
 
 ## 三、收录进插件市场（可被搜索到）
