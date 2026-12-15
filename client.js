@@ -2,15 +2,18 @@
  * Model importer — Client half.
  *
  * A wizard registered into the Models settings page (`settings.models.footer`)
- * that adds a third-party platform (Alibaba Bailian / DashScope first) as a
- * `llm-pi-ai` provider:
+ * that adds a third-party platform as a `llm-pi-ai` provider:
  *
- *   1. connect   — billing mode (one of the four Bailian endpoints), API key,
- *                  provider id, display name
+ *   1. connect   — platform and billing mode, API key, provider id, name
  *   2. pick      — `llm.discoverModels` lists the endpoint's models, the user
  *                  selects the ones to expose (with hand-entry as a fallback)
  *   3. save      — the key goes to the credential store, everything else is a
  *                  path-op `settings.mutate` on the `llm-pi-ai` namespace
+ *
+ * The same wizard also runs in update mode for a provider that already exists:
+ * discovery carries the route id, so the host resolves the stored credential
+ * (no key re-entry), and saving merges the newly picked models into
+ * `providers.<route>.models` without rewriting the rest of the route.
  *
  * Only `react` is required from the module table: the wizard is plain elements
  * and one scoped stylesheet, so it cannot break on an unknown primitive API.
@@ -313,6 +316,25 @@ window.__ModuleLoader__.load({
       done: '完成',
       modelsTitle: '可用模型',
       back: '上一步',
+      refreshOpen: '更新已有提供商',
+      wizardTitleUpdate: '更新已有提供商的模型',
+      stepPickProvider: '选择提供商',
+      stepPickNew: '挑选新增',
+      updateProviderField: '提供商',
+      updateProviderPlaceholder: '请选择要更新的提供商…',
+      updateProviderHint: '只列出 llm-pi-ai 命名空间下的提供商；已知平台排在前面。',
+      updateProviderNone: '当前 profile 还没有可更新的提供商，先用「开始导入」添加一个。',
+      updateBaseURLHint: '该提供商保存的接口地址，仅用于拉取模型，更新不会修改它。',
+      updateKeyPlaceholder: '留空则使用已保存的 API Key',
+      updateKeyOptional: '留空时自动使用该提供商已保存的密钥；填写则保存时一并更新凭据。',
+      modelExisting: '已有',
+      modelNew: '新增',
+      updateSummary: '发现 {m} 个模型，其中 {k} 个尚未添加。',
+      refreshNotice: '已自动勾选全部新增模型；勾选已有模型会用新数据刷新它的容量。',
+      saveUpdate: '保存更新',
+      savedUpdated: '已为「{name}」新增 {n} 个模型，现共 {m} 个。',
+      needProvider: '请先选择要更新的提供商。',
+      providerVanished: '该提供商已被删除，无法更新。',
     }
 
     const EN = {
@@ -418,6 +440,25 @@ window.__ModuleLoader__.load({
       done: 'Done',
       modelsTitle: 'Available models',
       back: 'Back',
+      refreshOpen: 'Update a provider',
+      wizardTitleUpdate: "Update a provider's models",
+      stepPickProvider: 'Pick provider',
+      stepPickNew: 'Pick new models',
+      updateProviderField: 'Provider',
+      updateProviderPlaceholder: 'Pick a provider to update…',
+      updateProviderHint: 'Providers from the llm-pi-ai namespace only; known platforms are listed first.',
+      updateProviderNone: 'No provider to update yet; add one with "Start import" first.',
+      updateBaseURLHint: "The provider's saved endpoint, used only to fetch models; updating never rewrites it.",
+      updateKeyPlaceholder: 'Leave blank to use the stored key',
+      updateKeyOptional: 'Blank reuses the provider\'s stored credential automatically; pasting a key updates it on save.',
+      modelExisting: 'existing',
+      modelNew: 'new',
+      updateSummary: '{m} models found, {k} of them not added yet.',
+      refreshNotice: 'All new models are pre-selected; checking an existing model refreshes its capacity data.',
+      saveUpdate: 'Save update',
+      savedUpdated: 'Added {n} models to "{name}" ({m} total).',
+      needProvider: 'Pick a provider to update first.',
+      providerVanished: 'This provider was removed; nothing to update.',
     }
 
     const CSS = `
@@ -497,6 +538,12 @@ window.__ModuleLoader__.load({
 .dsh-mi-foot{display:flex;align-items:center;gap:10px;padding:12px 20px;
   border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.22));}
 .dsh-mi-foot-note{flex:1;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);min-width:0;}
+.dsh-mi-card-actions{display:flex;gap:8px;flex-shrink:0;}
+.dsh-mi-input[readonly]{opacity:.75;cursor:default;}
+.dsh-mi-model-mark{font-size:10px;padding:1px 7px;border-radius:999px;white-space:nowrap;
+  border:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,.3));
+  color:var(--dsw-alias-label-tertiary,inherit);}
+.dsh-mi-model-mark.is-new{color:var(--dsw-alias-state-success-primary,#2e9e5b);border-color:currentColor;}
 `
 
     /** `{name}` interpolation for the dictionaries above. */
@@ -560,6 +607,9 @@ window.__ModuleLoader__.load({
         model.name && model.name !== model.id
           ? h('span', { className: 'dsh-mi-model-name' }, model.name)
           : null,
+        props.markText
+          ? h('span', { className: `dsh-mi-model-mark${props.markNew ? ' is-new' : ''}` }, props.markText)
+          : null,
         model.contextWindow
           ? h('span', { className: 'dsh-mi-model-meta' }, formatCount(model.contextWindow))
           : null,
@@ -569,6 +619,8 @@ window.__ModuleLoader__.load({
     /** The wizard. Mounted only while open, so its state resets every time. */
     function Wizard(props) {
       const { ctx, t, onClose, onSaved } = props
+      /** 'add' walks the full flow for a new provider; 'update' refreshes one. */
+      const mode = props.mode === 'update' ? 'update' : 'add'
       const [platformId, setPlatformId] = useState(PLATFORMS[0].id)
       const platform = PLATFORMS.find((entry) => entry.id === platformId) || PLATFORMS[0]
       const [planId, setPlanId] = useState(PLATFORMS[0].plans[0].id)
@@ -582,6 +634,8 @@ window.__ModuleLoader__.load({
       const [displayName, setDisplayName] = useState(t(PLATFORMS[0].plans[0].nameKey))
       const [nameTouched, setNameTouched] = useState(false)
       const [providers, setProviders] = useState(null)
+      const [providerMap, setProviderMap] = useState(null)
+      const [updateId, setUpdateId] = useState('')
       const [writable, setWritable] = useState(true)
       const [describeError, setDescribeError] = useState('')
 
@@ -619,6 +673,7 @@ window.__ModuleLoader__.load({
             const view = namespaces.find((entry) => entry.ns === SETTINGS_NS)
             if (!view) setDescribeError(t('noNamespace'))
             const current = (view && view.value && view.value.providers) || {}
+            setProviderMap(current)
             setProviders(new Set(Object.keys(current)))
             setWritable(res.value.writable !== false)
           } catch (error) {
@@ -679,6 +734,43 @@ window.__ModuleLoader__.load({
         if (plan.workspaceTemplate) setBaseURL(planBaseURL(plan, value))
       }
 
+      /** Providers eligible for update mode, known platforms first. */
+      const updateOptions = useMemo(() => {
+        if (mode !== 'update' || !providerMap) return []
+        const knownBase = new Set(PLANS.map((entry) => entry.baseURL))
+        return Object.entries(providerMap)
+          .map(([id, profile]) => ({
+            id,
+            displayName: (profile && profile.displayName) || id,
+            baseURL: (profile && profile.baseURL) || '',
+            known: knownBase.has((profile && profile.baseURL) || ''),
+          }))
+          .sort((a, b) => (a.known === b.known ? 0 : a.known ? -1 : 1)
+            || String(a.id).localeCompare(String(b.id)))
+      }, [mode, providerMap])
+
+      /** The settings profile of the provider being updated. */
+      const updateProfile = mode === 'update' && providerMap ? (providerMap[updateId] || null) : null
+
+      /** Model ids the update target already exposes. */
+      const updateExistingIds = useMemo(() => {
+        if (mode !== 'update' || !updateProfile) return null
+        const list = Array.isArray(updateProfile.models) ? updateProfile.models : []
+        return new Set(list.map((model) => String((model && model.id) || '')))
+      }, [mode, updateProfile])
+
+      /** A known platform's key console, when the update target matches one. */
+      const updateKeyURL = mode === 'update' && updateProfile
+        ? (PLANS.find((entry) => entry.keyURL && entry.baseURL === String(updateProfile.baseURL || '')) || {}).keyURL
+        : null
+
+      /** Switching the update target clears state derived from the previous one. */
+      function pickUpdateProvider(nextId) {
+        setUpdateId(nextId)
+        setApiKey('')
+        resetDiscovery()
+      }
+
       const idValid = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(routeId)
       const idTaken = providers !== null && providers.has(routeId)
       const selectedIds = Object.keys(selection).filter((id) => selection[id])
@@ -728,10 +820,61 @@ window.__ModuleLoader__.load({
         setDiscoverNotice(t('presetNotice'))
       }
 
+      /** Record a discovery result for update mode: pre-select the new ids. */
+      function applyUpdateCandidates(list, isPreset) {
+        const existing = updateExistingIds || new Set()
+        const candidates = list.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))
+        const freshIds = candidates.filter((model) => !existing.has(String(model.id)))
+        setModels(candidates)
+        setSelection(Object.fromEntries(freshIds.map((model) => [model.id, true])))
+        setDiscoverState('ready')
+        setDiscoverError('')
+        setDiscoverNotice(`${fmt(t('updateSummary'), { m: candidates.length, k: freshIds.length })} ${t(isPreset ? 'presetNotice' : 'refreshNotice')}`)
+        if (candidates.length === 0) setDiscoverError(t('noModels'))
+      }
+
       async function handleDiscover() {
         setSaveError('')
         setDiscoverError('')
         setDiscoverNotice('')
+        if (mode === 'update') {
+          if (!updateProfile) {
+            setDiscoverError(t('needProvider'))
+            return
+          }
+          setDiscoverState('loading')
+          // The route id lets the host resolve the stored credential, so the
+          // key only rides along when the user pasted a fresh one.
+          const request = { provider: updateId, baseURL: String(updateProfile.baseURL || '').trim() }
+          if (updateProfile.api) request.api = updateProfile.api
+          if (apiKey.trim()) request.apiKey = apiKey.trim()
+          const presetPlan = PLANS.find((entry) => entry.presetModels
+            && entry.baseURL === String(updateProfile.baseURL || '')) || null
+          try {
+            const res = await ctx.remote.llm.discoverModels(SETTINGS_NS, request)
+            if (res && res.ok === true) {
+              const list = res.value || []
+              if (list.length === 0 && presetPlan) {
+                applyUpdateCandidates(presetPlan.presetModels, true)
+                return
+              }
+              applyUpdateCandidates(list, false)
+            } else if (presetPlan) {
+              applyUpdateCandidates(presetPlan.presetModels, true)
+            } else {
+              setModels(null)
+              setDiscoverState('error')
+              setDiscoverError((res && res.error && res.error.message) || t('unknownError'))
+            }
+          } catch (error) {
+            if (presetPlan) applyUpdateCandidates(presetPlan.presetModels, true)
+            else {
+              setDiscoverState('error')
+              setDiscoverError(String((error && error.message) || error))
+            }
+          }
+          return
+        }
         if (!apiKey.trim()) {
           setDiscoverError(t('needKey'))
           return
@@ -784,9 +927,26 @@ window.__ModuleLoader__.load({
         setManualOpen(false)
       }
 
+      /** One picked model as a `providers.<route>.models[]` entry. */
+      function buildModelEntry(model, fallbackContext, fallbackMax) {
+        const entry = { id: model.id }
+        if (model.name && model.name !== model.id) entry.name = model.name
+        const window = model.contextWindow || fallbackContext
+        if (Number.isFinite(window) && window > 0) entry.contextWindow = window
+        const output = model.maxTokens || fallbackMax
+        if (Number.isFinite(output) && output > 0) entry.maxTokens = output
+        const input = (model.inputModalities || []).filter((kind) => kind === 'text' || kind === 'image')
+        entry.input = input.length > 0 ? input : ['text']
+        return entry
+      }
+
       async function handleSave() {
         if (saving) return
         setSaveError('')
+        if (mode === 'update') {
+          await handleUpdateSave()
+          return
+        }
         if (selectedCount === 0) { setSaveError(t('needSelection')); return }
         if (!idValid) { setSaveError(t('idInvalid')); return }
         setSaving(true)
@@ -804,15 +964,7 @@ window.__ModuleLoader__.load({
           const fallbackMax = Number.parseInt(maxTokens, 10)
           const picked = selectedIds.map((id) => {
             const model = (models || []).find((entry) => entry.id === id) || { id, name: id }
-            const entry = { id: model.id }
-            if (model.name && model.name !== model.id) entry.name = model.name
-            const window = model.contextWindow || fallbackContext
-            if (Number.isFinite(window) && window > 0) entry.contextWindow = window
-            const output = model.maxTokens || fallbackMax
-            if (Number.isFinite(output) && output > 0) entry.maxTokens = output
-            const input = (model.inputModalities || []).filter((kind) => kind === 'text' || kind === 'image')
-            entry.input = input.length > 0 ? input : ['text']
-            return entry
+            return buildModelEntry(model, fallbackContext, fallbackMax)
           })
 
           const ops = [
@@ -844,7 +996,7 @@ window.__ModuleLoader__.load({
             setSaveError(fmt(t('saveFailed'), { message: lastError }))
             return
           }
-          onSaved(displayName.trim() || routeId, selectedCount)
+          onSaved({ mode: 'add', name: displayName.trim() || routeId, added: selectedCount })
         } catch (error) {
           setSaveError(String((error && error.message) || error))
         } finally {
@@ -852,7 +1004,87 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const canSave = writable && !saving && idValid && Boolean(baseURL.trim()) && selectedCount > 0
+      /** Update mode: merge the picked models into the existing route. */
+      async function handleUpdateSave() {
+        if (!updateProfile) { setSaveError(t('needProvider')); return }
+        if (selectedCount === 0) { setSaveError(t('needSelection')); return }
+        setSaving(true)
+        try {
+          const keyTrim = apiKey.trim()
+          const keyRef = (updateProfile.apiKeyEnv && String(updateProfile.apiKeyEnv).trim())
+            || deriveKeyRef(updateId)
+          if (keyTrim) {
+            const credential = await ctx.remote.credentials.set(keyRef, keyTrim)
+            if (!credential || credential.ok !== true) {
+              setSaveError(fmt(t('credentialFailed'), {
+                message: (credential && credential.error && credential.error.message) || t('unknownError'),
+              }))
+              return
+            }
+          }
+          const fallbackContext = Number.parseInt(contextWindow, 10)
+          const fallbackMax = Number.parseInt(maxTokens, 10)
+          const fresh = new Map()
+          for (const id of selectedIds) {
+            const model = (models || []).find((entry) => entry.id === id) || { id, name: id }
+            fresh.set(model.id, buildModelEntry(model, fallbackContext, fallbackMax))
+          }
+          /** Merge against one (possibly re-read) view of the provider. */
+          const mergeInto = (profile) => {
+            const existingModels = Array.isArray(profile.models) ? profile.models.slice() : []
+            const existingIds = new Set(existingModels.map((model) => String((model && model.id) || '')))
+            const merged = existingModels.map((model) => {
+              const id = String((model && model.id) || '')
+              return fresh.has(id) ? fresh.get(id) : model
+            })
+            let added = 0
+            for (const id of selectedIds) {
+              if (!existingIds.has(id)) { merged.push(fresh.get(id)); added += 1 }
+            }
+            const ops = [{ op: 'set', path: ['providers', updateId, 'models'], value: merged }]
+            if (keyTrim && String(profile.apiKeyEnv || '') !== keyRef) {
+              ops.push({ op: 'set', path: ['providers', updateId, 'apiKeyEnv'], value: keyRef })
+            }
+            return { ops, added }
+          }
+          let written = false
+          let lastError = ''
+          let added = 0
+          for (let attempt = 0; attempt < 3 && !written; attempt += 1) {
+            const described = await ctx.remote.settings.describe()
+            if (!described || described.ok !== true) {
+              lastError = (described && described.error && described.error.message) || t('unknownError')
+              break
+            }
+            const view = ((described.value && described.value.namespaces) || [])
+              .find((entry) => entry.ns === SETTINGS_NS)
+            const live = (view && view.value && view.value.providers
+              && view.value.providers[updateId]) || null
+            if (!live) { lastError = t('providerVanished'); break }
+            const next = mergeInto(live)
+            added = next.added
+            const res = await ctx.remote.settings.mutate(SETTINGS_NS, next.ops, view && view.revision)
+            if (res && res.ok === true) { written = true; break }
+            lastError = (res && res.error && res.error.message) || t('unknownError')
+            if (!res || !res.error || res.error.code !== 'settings/conflict') break
+            setSaveError(t('conflictRetry'))
+          }
+          if (!written) {
+            setSaveError(fmt(t('saveFailed'), { message: lastError }))
+            return
+          }
+          const existingCount = Array.isArray(updateProfile.models) ? updateProfile.models.length : 0
+          onSaved({ mode: 'update', name: updateProfile.displayName || updateId, added, total: existingCount + added })
+        } catch (error) {
+          setSaveError(String((error && error.message) || error))
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const canSave = writable && !saving && selectedCount > 0 && (mode === 'update'
+        ? Boolean(updateProfile)
+        : idValid && Boolean(baseURL.trim()))
       const step = models === null && discoverState !== 'ready' ? 1 : 2
 
       const overlay = h('div', {
@@ -864,10 +1096,12 @@ window.__ModuleLoader__.load({
       },
       h('div', { className: 'dsh-mi-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('wizardTitle') },
         h('div', { className: 'dsh-mi-head' },
-          h('div', { className: 'dsh-mi-title' }, t('wizardTitle')),
+          h('div', { className: 'dsh-mi-title' }, t(mode === 'update' ? 'wizardTitleUpdate' : 'wizardTitle')),
           h('div', { className: 'dsh-mi-steps' },
-            h('span', { className: `dsh-mi-step${step === 1 ? ' is-on' : ''}` }, `1 · ${t('stepConnect')}`),
-            h('span', { className: `dsh-mi-step${step === 2 ? ' is-on' : ''}` }, `2 · ${t('stepSelect')}`),
+            h('span', { className: `dsh-mi-step${step === 1 ? ' is-on' : ''}` },
+              `1 · ${t(mode === 'update' ? 'stepPickProvider' : 'stepConnect')}`),
+            h('span', { className: `dsh-mi-step${step === 2 ? ' is-on' : ''}` },
+              `2 · ${t(mode === 'update' ? 'stepPickNew' : 'stepSelect')}`),
           ),
           h('button', {
             type: 'button', className: 'dsh-mi-close', 'aria-label': t('cancel'),
@@ -879,7 +1113,45 @@ window.__ModuleLoader__.load({
           describeError ? h('div', { className: 'dsh-mi-error' }, describeError) : null,
           writable ? null : h('div', { className: 'dsh-mi-error' }, t('readonly')),
 
-          h('div', { className: 'dsh-mi-grid' },
+          mode === 'update'
+            ? h('div', { className: 'dsh-mi-grid' },
+              updateOptions.length === 0
+                ? h('div', { className: 'dsh-mi-field is-wide' },
+                  h('span', { className: 'dsh-mi-warn' }, t('updateProviderNone')),
+                )
+                : null,
+              h(Field, { label: t('updateProviderField'), hint: t('updateProviderHint'), wide: true },
+                h('select', {
+                  className: 'dsh-mi-select', value: updateId, 'data-field': 'updateProvider',
+                  onChange: (event) => pickUpdateProvider(event.target.value),
+                },
+                  h('option', { key: 'pick', value: '' }, t('updateProviderPlaceholder')),
+                  updateOptions.map((entry) => h('option', { key: entry.id, value: entry.id },
+                    `${entry.id} — ${entry.displayName}`))),
+              ),
+              h(Field, { label: t('baseURL'), hint: t('updateBaseURLHint'), wide: true },
+                h('input', {
+                  className: 'dsh-mi-input', value: String((updateProfile && updateProfile.baseURL) || ''),
+                  readOnly: true, spellCheck: false, 'data-field': 'baseURL',
+                }),
+              ),
+              h('div', { className: 'dsh-mi-field is-wide' },
+                h('div', { className: 'dsh-mi-labelrow' },
+                  h('span', { className: 'dsh-mi-label' }, t('apiKey')),
+                  updateKeyURL ? h('a', {
+                    className: 'dsh-mi-link', href: updateKeyURL, target: '_blank', rel: 'noreferrer noopener',
+                    'data-field': 'keyLink',
+                  }, `${t('getKey')} ↗`) : null,
+                ),
+                h('input', {
+                  className: 'dsh-mi-input', type: 'password', value: apiKey, autoComplete: 'off',
+                  'data-field': 'apiKey', placeholder: t('updateKeyPlaceholder'), spellCheck: false,
+                  onChange: (event) => setApiKey(event.target.value),
+                }),
+                h('span', { className: 'dsh-mi-hint' }, t('updateKeyOptional')),
+              ),
+            )
+            : h('div', { className: 'dsh-mi-grid' },
             h(Field, { label: t('platform'), hint: t(platform.hintKey) },
               h('select', {
                 className: 'dsh-mi-select', value: platform.id, 'data-field': 'platform',
@@ -949,7 +1221,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-mi-row' },
             h('button', {
               type: 'button', className: 'dsh-mi-btn dsh-mi-btn-ghost',
-              disabled: discoverState === 'loading' || !apiKey.trim(),
+              disabled: discoverState === 'loading' || (mode === 'update' ? !updateProfile : !apiKey.trim()),
               onClick: handleDiscover,
             }, discoverState === 'loading' ? t('loadingModels') : t('loadModels')),
             h('button', {
@@ -1027,6 +1299,10 @@ window.__ModuleLoader__.load({
                   model,
                   checked: Boolean(selection[model.id]),
                   onToggle: toggle,
+                  markText: updateExistingIds
+                    ? t(updateExistingIds.has(String(model.id)) ? 'modelExisting' : 'modelNew')
+                    : null,
+                  markNew: Boolean(updateExistingIds) && !updateExistingIds.has(String(model.id)),
                 })),
             )
             : null,
@@ -1066,7 +1342,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', className: 'dsh-mi-btn dsh-mi-btn-primary',
             disabled: !canSave, onClick: handleSave,
-          }, saving ? t('saving') : t('save')),
+          }, saving ? t('saving') : (mode === 'update' ? t('saveUpdate') : t('save'))),
         ),
       ))
 
@@ -1079,6 +1355,7 @@ window.__ModuleLoader__.load({
       const { ctx } = props
       const t = useTranslate(ctx)
       const [wizardOpen, setWizardOpen] = useState(false)
+      const [wizardMode, setWizardMode] = useState('add')
       const [flash, setFlash] = useState('')
 
       return h(React.Fragment, null,
@@ -1089,20 +1366,29 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-mi-card-desc' }, t('cardDesc')),
             flash ? h('div', { className: 'dsh-mi-flash' }, flash) : null,
           ),
-          h('button', {
-            type: 'button', className: 'dsh-mi-btn dsh-mi-btn-primary',
-            onClick: () => { setFlash(''); setWizardOpen(true) },
-          }, t('open')),
+          h('div', { className: 'dsh-mi-card-actions' },
+            h('button', {
+              type: 'button', className: 'dsh-mi-btn dsh-mi-btn-primary',
+              onClick: () => { setFlash(''); setWizardMode('add'); setWizardOpen(true) },
+            }, t('open')),
+            h('button', {
+              type: 'button', className: 'dsh-mi-btn dsh-mi-btn-ghost',
+              onClick: () => { setFlash(''); setWizardMode('update'); setWizardOpen(true) },
+            }, t('refreshOpen')),
+          ),
         ),
         wizardOpen
           ? h(Wizard, {
-            key: 'wizard',
+            key: `wizard-${wizardMode}`,
             ctx,
             t,
+            mode: wizardMode,
             onClose: () => setWizardOpen(false),
-            onSaved: (name, count) => {
+            onSaved: (info) => {
               setWizardOpen(false)
-              setFlash(fmt(t('saved'), { n: count, name }))
+              setFlash(info.mode === 'update'
+                ? fmt(t('savedUpdated'), { name: info.name, n: info.added, m: info.total })
+                : fmt(t('saved'), { n: info.added, name: info.name }))
             },
           })
           : null,
