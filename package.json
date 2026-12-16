@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-importer",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Graphical importer for third-party models: connects Alibaba Bailian, SiliconFlow, Tencent Cloud TokenHub and Volcano Ark, writes the picked models into the profile, and refreshes an existing provider's model list.",
   "type": "module",
   "license": "MIT",

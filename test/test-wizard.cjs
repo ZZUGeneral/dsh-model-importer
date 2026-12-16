@@ -334,6 +334,58 @@ async function run() {
     await act(async () => { root.unmount() })
   }
 
+  // ---------- 6b. update flow: a plan endpoint that answers the listing is used live ----------
+  {
+    console.log('\n[update flow plan live listing]')
+    const { ctx, calls, state } = makeCtx()
+    state.providers['tokenhub-plan'] = {
+      displayName: '腾讯云 TokenHub · Token Plan',
+      api: 'openai-completions',
+      baseURL: 'https://tokenhub.tencentmaas.com/plan/v3',
+      apiKeyEnv: 'TOKENHUB_PLAN_API_KEY',
+      models: [{ id: 'hy4-flash', input: ['text'] }],
+    }
+    state.discoverReply = [
+      { id: 'hy4-flash', name: 'Hy4 flash', contextWindow: 1024000, maxTokens: 64000 },
+      { id: 'glm-5.4', name: 'GLM-5.4', contextWindow: 1024000, maxTokens: 128000 },
+    ]
+    const { root } = mount(ctx)
+    await click(byText('refreshOpen'))
+    await setInput(field('updateProvider'), 'tokenhub-plan')
+    await click(byText('loadModels'))
+    check('live listing used for a plan endpoint (no preset fallback)', calls.discover.length === 1
+      && calls.discover[0].request.provider === 'tokenhub-plan'
+      && calls.discover[0].request.baseURL === 'https://tokenhub.tencentmaas.com/plan/v3')
+    const ids = [...document.querySelectorAll('.dsh-mi-model-id')].map((el) => el.textContent)
+    check('live models listed, not presets', ids.length === 2 && ids.includes('glm-5.4')
+      && !ids.includes('tc-code-latest'))
+    const notice = document.querySelector('.dsh-mi-warn')
+    check('refresh notice instead of preset notice', notice && /refreshNotice/.test(notice.textContent)
+      && !/presetNotice/.test(notice.textContent))
+    await act(async () => { root.unmount() })
+  }
+
+  // ---------- 6c. update flow: an empty plan listing falls back to presets ----------
+  {
+    console.log('\n[update flow plan empty listing]')
+    const { ctx, state } = makeCtx()
+    state.providers['tokenhub-plan'] = {
+      displayName: '腾讯云 TokenHub · Token Plan',
+      api: 'openai-completions',
+      baseURL: 'https://tokenhub.tencentmaas.com/plan/v3',
+      apiKeyEnv: 'TOKENHUB_PLAN_API_KEY',
+      models: [{ id: 'hy4-flash', input: ['text'] }],
+    }
+    state.discoverReply = []
+    const { root } = mount(ctx)
+    await click(byText('refreshOpen'))
+    await setInput(field('updateProvider'), 'tokenhub-plan')
+    await click(byText('loadModels'))
+    const ids = [...document.querySelectorAll('.dsh-mi-model-id')].map((el) => el.textContent)
+    check('empty listing falls back to preset models', ids.includes('tc-code-latest'))
+    await act(async () => { root.unmount() })
+  }
+
   // ---------- 7. update flow: manual entry ----------
   {
     console.log('\n[update flow manual]')

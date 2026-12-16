@@ -187,8 +187,9 @@ window.__ModuleLoader__.load({
             keyHintKey: 'planThPlanKeyHint',
             baseURL: 'https://tokenhub.tencentmaas.com/plan/v3',
             keyURL: 'https://console.cloud.tencent.com/tokenhub/tokenplan',
-            // 套餐入口没有 GET /models（实测 404），内置官方当期套餐模型。
-            // 模型库动态更新，以控制台为准；列表来自官方套餐概览文档。
+            // 套餐入口的 GET /plan/v3/models 需要套餐 Key 鉴权（实测 401），
+            // 能否返回列表尚未用真实套餐 Key 验证；拉取失败或为空时回落到
+            // 内置清单。模型库动态更新，以控制台为准。
             presetModels: [
               { id: 'tc-code-latest', name: 'Auto (smart routing)' },
               { id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek-V4.1-Flash-1017' },
@@ -331,7 +332,7 @@ window.__ModuleLoader__.load({
       planThMeteredHint: 'TokenHub 控制台创建的 API Key，按 token 用量计费。',
       planThMeteredKeyHint: 'TokenHub 按量计费 API Key。',
       planThPlan: 'Token Plan 套餐',
-      planThPlanHint: '包月套餐（通用/Hy），接口不提供模型列表，已内置当期套餐模型。',
+      planThPlanHint: '包月套餐（通用/Hy）。向导会先尝试实时拉取套餐模型列表，接口不可用时回落到内置清单。',
       planThPlanKeyHint: 'Token Plan 密钥，sk-tp- 开头，通用与 Hy 套餐共用。',
       planArkMetered: '按量计费',
       planArkMeteredHint: '方舟 API Key，模型可填模型名或 ep- 接入点。',
@@ -397,8 +398,8 @@ window.__ModuleLoader__.load({
       needKey: '请先填写 API Key。',
       needSelection: '请至少选择一个模型。',
       noModels: '这个接口没有返回任何模型，可以手动填写模型 ID。',
-      presetNotice: '该套餐接口不提供模型列表，已载入内置的套餐模型（以控制台实际可用为准）。',
-      presetRemoteNotice: '该套餐接口不提供模型列表，已载入在线更新的套餐模型（以控制台实际可用为准）。',
+      presetNotice: '套餐模型列表接口暂不可用，已载入内置的套餐模型（以控制台实际可用为准）。',
+      presetRemoteNotice: '套餐模型列表接口暂不可用，已载入在线更新的套餐模型（以控制台实际可用为准）。',
       emptyFilter: '没有匹配的模型。',
       truncated: '仅显示前 {n} 个，请用搜索缩小范围。',
       readonly: '当前 profile 不允许写入配置。',
@@ -465,7 +466,7 @@ window.__ModuleLoader__.load({
       planThMeteredHint: 'An API key created in the TokenHub console, billed by token usage.',
       planThMeteredKeyHint: 'A TokenHub pay-as-you-go API key.',
       planThPlan: 'Token Plan subscription',
-      planThPlanHint: 'Monthly subscription (general/Hy). No model listing endpoint; built-in plan models are used.',
+      planThPlanHint: 'Monthly subscription (general/Hy). The wizard tries the live plan model listing first and falls back to the built-in list when it is unavailable.',
       planThPlanKeyHint: 'A Token Plan key starting with sk-tp-, shared by general and Hy plans.',
       planArkMetered: 'Pay as you go',
       planArkMeteredHint: 'An Ark API key; use a model name or an ep- endpoint id.',
@@ -531,8 +532,8 @@ window.__ModuleLoader__.load({
       needKey: 'Enter the API key first.',
       needSelection: 'Select at least one model.',
       noModels: 'The endpoint returned no models; you can enter model ids by hand.',
-      presetNotice: 'This subscription endpoint has no model listing; the built-in plan models are loaded (actual availability follows the console).',
-      presetRemoteNotice: 'This subscription endpoint has no model listing; the online plan models are loaded (actual availability follows the console).',
+      presetNotice: 'The plan model listing is unavailable right now; the built-in plan models are loaded (actual availability follows the console).',
+      presetRemoteNotice: 'The plan model listing is unavailable right now; the online plan models are loaded (actual availability follows the console).',
       emptyFilter: 'No model matches.',
       truncated: 'Showing the first {n}; narrow it with search.',
       readonly: 'This profile does not accept writes.',
